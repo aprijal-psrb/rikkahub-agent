@@ -944,17 +944,19 @@ class LocalTools(
             tools.add(me.rerere.rikkahub.reliability.generateBugReportTool(context, bugReportBuilder))
         }
         if (options.contains(LocalToolOption.SubAgents)) {
-            // Pass the caller context so the recursion guard inside SubAgentEngine.dispatch
-            // can fire — the dispatch tool itself can't read its own coroutine context, but
-            // ChatService / cron / workflow / external-automation know who's calling at the
-            // moment they construct the tool list.
-            tools.add(
-                me.rerere.rikkahub.subagent.subagentDispatchTool(
-                    subAgentEngine,
-                    invocationContext,
-                    settingsStore.settingsFlow.value.subAgents,
+            // ChatService tells us the calling conversation; registry lookup tells us
+            // its sub-agent depth. Depth-1 runs do not receive dispatch at all.
+            val callerDepth = invocationContext.callerConversationId
+                ?.let { subAgentEngine.subAgentDepthOfConversation(it) }
+            if (callerDepth == null || callerDepth == 0) {
+                tools.add(
+                    me.rerere.rikkahub.subagent.subagentDispatchTool(
+                        subAgentEngine,
+                        invocationContext,
+                        settingsStore.settingsFlow.value.subAgents,
+                    )
                 )
-            )
+            }
             tools.add(me.rerere.rikkahub.subagent.subagentListTool(subAgentRegistry))
             tools.add(me.rerere.rikkahub.subagent.subagentGetTool(subAgentRegistry))
             tools.add(me.rerere.rikkahub.subagent.subagentCancelTool(subAgentRegistry))

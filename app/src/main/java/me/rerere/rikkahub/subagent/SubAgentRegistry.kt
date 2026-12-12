@@ -68,6 +68,17 @@ class SubAgentRegistry {
             it.status == SubAgentStatus.RUNNING || it.status == SubAgentStatus.PENDING
         }
 
+    fun activeCountForParentRun(parentRunId: String): Int =
+        _runs.value.values.count {
+            it.parentRunId == parentRunId &&
+                (it.status == SubAgentStatus.RUNNING || it.status == SubAgentStatus.PENDING)
+        }
+
+    fun findByConversationId(conversationId: String): SubAgentRun? =
+        _runs.value.values.firstOrNull { it.parentChatId == conversationId && it.status == SubAgentStatus.RUNNING }
+
+    fun childRunOf(conversationId: String): SubAgentRun? = findByConversationId(conversationId)
+
     /**
      * Cancel a single run by id. Returns true if a cancellable job existed; false if the
      * run was already in a terminal state or if the id is unknown. Marking the status to

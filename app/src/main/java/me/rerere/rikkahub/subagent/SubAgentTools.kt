@@ -24,6 +24,8 @@ private fun errEnv(error: String, detail: String): List<UIMessagePart> {
 
 internal fun encodeRun(run: SubAgentRun): kotlinx.serialization.json.JsonObject = buildJsonObject {
     put("id", run.id)
+    if (run.parentRunId != null) put("parent_run_id", run.parentRunId)
+    put("depth", run.depth)
     put("status", run.status.name)
     put("label", run.label)
     if (run.modelId != null) put("model_id", run.modelId)
@@ -45,9 +47,8 @@ internal fun encodeRun(run: SubAgentRun): kotlinx.serialization.json.JsonObject 
 
 /**
  * Phase 11 — sub-agent dispatch + observation tools. The four register only when the
- * assistant has the `Sub-agents` Local Tools toggle on, AND the calling conversation is
- * NOT itself headless (the engine refuses recursive dispatch — these tools are not
- * useful inside a sub-agent run).
+ * assistant has the `Sub-agents` Local Tools toggle on. Depth-0 sub-agents retain
+ * dispatch for their one child; depth-1 runs never receive it.
  */
 
 fun subagentDispatchTool(
@@ -141,16 +142,21 @@ fun subagentDispatchTool(
                 required = listOf("task"),
             )
         },
-        needsApproval = { true },
+        needsApproval = { !callerContext.isHeadless },
         execute = { args ->
-            // Hard recursion guard — refuse the dispatch if the caller is itself a headless
-            // run (cron / workflow / external-automation / another sub-agent). The engine's
-            // own guard relies on a registered conversation id; cron / workflow direct-mode
-            // paths have no conversation so the engine guard wouldn't fire there. Catch it here.
+            // Depth-0 sub-agents may dispatch their one child; depth-1 runs and
+            // sealed headless flows may not. Engine rechecks from the registry.
             if (callerContext.isHeadless) {
                 return@Tool errEnv(
                     "no_recursion",
-                    "sub-agent dispatch is not allowed from inside a headless run (cron / workflow / sub-agent / external automation). Run the work inline instead.",
+                    "sub-agent dispatch is not allowed from inside a sealed headless run (cron / workflow / external automation). Depth-0 sub-agents may dispatch one foreground child; depth-1 runs cannot dispatch.",
+                )
+            }
+            val depthQuery = callerContext.callerConversationId?.let { engine.subAgentDepthOfConversation(it) }
+            if (depthQuery != null && !subAgentDispatchAllowed(depthQuery, false)) {
+                return@Tool errEnv(
+                    "nested_dispatch_denied",
+                    "this depth-$depthQuery sub-agent cannot dispatch another sub-agent",
                 )
             }
             val params = args.jsonObject
