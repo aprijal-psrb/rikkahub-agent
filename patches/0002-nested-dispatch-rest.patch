@@ -1,0 +1,89 @@
+diff --git a/app/src/main/java/me/rerere/rikkahub/subagent/SubAgentRegistry.kt b/app/src/main/java/me/rerere/rikkahub/subagent/SubAgentRegistry.kt
+index 0284037..a9df43b 100644
+--- a/app/src/main/java/me/rerere/rikkahub/subagent/SubAgentRegistry.kt
++++ b/app/src/main/java/me/rerere/rikkahub/subagent/SubAgentRegistry.kt
+@@ -68,6 +68,17 @@ class SubAgentRegistry {
+             it.status == SubAgentStatus.RUNNING || it.status == SubAgentStatus.PENDING
+         }
+ 
++    fun activeCountForParentRun(parentRunId: String): Int =
++        _runs.value.values.count {
++            it.parentRunId == parentRunId &&
++                (it.status == SubAgentStatus.RUNNING || it.status == SubAgentStatus.PENDING)
++        }
++
++    fun findByConversationId(conversationId: String): SubAgentRun? =
++        _runs.value.values.firstOrNull { it.parentChatId == conversationId && it.status == SubAgentStatus.RUNNING }
++
++    fun childRunOf(conversationId: String): SubAgentRun? = findByConversationId(conversationId)
++
+     /**
+      * Cancel a single run by id. Returns true if a cancellable job existed; false if the
+      * run was already in a terminal state or if the id is unknown. Marking the status to
+diff --git a/app/src/main/java/me/rerere/rikkahub/subagent/SubAgentRun.kt b/app/src/main/java/me/rerere/rikkahub/subagent/SubAgentRun.kt
+index f7b2912..c08373e 100644
+--- a/app/src/main/java/me/rerere/rikkahub/subagent/SubAgentRun.kt
++++ b/app/src/main/java/me/rerere/rikkahub/subagent/SubAgentRun.kt
+@@ -16,6 +16,8 @@ import kotlin.uuid.Uuid
+ data class SubAgentRun(
+     val id: String,
+     val parentChatId: String?,         // the parent assistant chat that dispatched this — used for /stop cascade
++    val parentRunId: String? = null,   // run that dispatched this run; null for interactive depth-0 runs
++    val depth: Int = 0,                // 0 = interactive child, 1 = its single executor child
+     val parentAssistantId: String,
+     val label: String,
+     val task: String,
+@@ -46,6 +48,7 @@ enum class SubAgentStatus {
+ }
+ 
+ object SubAgentDefaults {
++    const val MAX_SUBAGENT_DEPTH = 1
+     const val DEFAULT_TIMEOUT_SECONDS = 300
+     const val MAX_TIMEOUT_SECONDS = 1800
+     const val DEFAULT_MAX_TRIPS = 12
+diff --git a/app/src/main/java/me/rerere/rikkahub/subagent/SubAgentTools.kt b/app/src/main/java/me/rerere/rikkahub/subagent/SubAgentTools.kt
+index dfd3a6d..fd85625 100644
+--- a/app/src/main/java/me/rerere/rikkahub/subagent/SubAgentTools.kt
++++ b/app/src/main/java/me/rerere/rikkahub/subagent/SubAgentTools.kt
+@@ -24,6 +24,8 @@ private fun errEnv(error: String, detail: String): List<UIMessagePart> {
+ 
+ internal fun encodeRun(run: SubAgentRun): kotlinx.serialization.json.JsonObject = buildJsonObject {
+     put("id", run.id)
++    if (run.parentRunId != null) put("parent_run_id", run.parentRunId)
++    put("depth", run.depth)
+     put("status", run.status.name)
+     put("label", run.label)
+     if (run.modelId != null) put("model_id", run.modelId)
+@@ -45,9 +47,8 @@ internal fun encodeRun(run: SubAgentRun): kotlinx.serialization.json.JsonObject
+ 
+ /**
+  * Phase 11 — sub-agent dispatch + observation tools. The four register only when the
+- * assistant has the `Sub-agents` Local Tools toggle on, AND the calling conversation is
+- * NOT itself headless (the engine refuses recursive dispatch — these tools are not
+- * useful inside a sub-agent run).
++ * assistant has the `Sub-agents` Local Tools toggle on. Depth-0 sub-agents retain
++ * dispatch for their one child; depth-1 runs never receive it.
+  */
+ 
+ fun subagentDispatchTool(
+@@ -141,16 +142,21 @@ fun subagentDispatchTool(
+                 required = listOf("task"),
+             )
+         },
+-        needsApproval = { true },
++        needsApproval = { !callerContext.isHeadless },
+         execute = { args ->
+-            // Hard recursion guard — refuse the dispatch if the caller is itself a headless
+-            // run (cron / workflow / external-automation / another sub-agent). The engine's
+-            // own guard relies on a registered conversation id; cron / workflow direct-mode
+-            // paths have no conversation so the engine guard wouldn't fire there. Catch it here.
++            // Depth-0 sub-agents may dispatch their one child; depth-1 runs and
++            // sealed headless flows may not. Engine rechecks from the registry.
+             if (callerContext.isHeadless) {
+                 return@Tool errEnv(
+                     "no_recursion",
+-                    "sub-agent dispatch is not allowed from inside a headless run (cron / workflow / sub-agent / external automation). Run the work inline instead.",
++                    "sub-agent dispatch is not allowed from inside a sealed headless run (cron / workflow / external automation). Depth-0 sub-agents may dispatch one foreground child; depth-1 runs cannot dispatch.",
+                 )
+             }
+             val params = args.jsonObject
