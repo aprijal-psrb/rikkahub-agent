@@ -1,0 +1,51 @@
+name: Nested dispatch
+
+on:
+  push:
+    branches: [nested-dispatch-v3]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_HOME: /usr/local/lib/android/sdk
+  ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Overlay patched sources
+        run: bash scripts/overlay_patched_sources.sh
+      - name: Apply LocalTools gate
+        run: python3 scripts/apply_localtools_gate.py
+      - name: Show diff
+        run: git status --short && git diff --stat
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          version: latest
+      - name: Show SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME" | head -20
+      - name: Unit tests
+        run: bash scripts/run_nested_tests.sh
+      - name: Build debug APK
+        run: ./gradlew :app:assembleDebug --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nested-dispatch-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
