@@ -16,17 +16,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Apply nested-dispatch patches
+      - name: Overlay patched sources
         run: |
           set -euo pipefail
-          for p in patches/0001-nested-dispatch.patch \
-                   patches/0002-nested-dispatch-rest.patch \
-                   patches/0003-nested-tools-depth.patch \
-                   patches/0004-nested-tests.patch; do
-            echo "== $p"
-            git apply --check "$p"
-            git apply "$p"
+          test -d patched/app || { echo 'missing patched/app'; exit 1; }
+          cd patched
+          find app -type f -name '*.kt' -print | while read -r f; do
+            echo "copy $f"
+            cp "$f" "../$f"
           done
+          cd ..
           git status --short
       - name: Set up Java 21
         uses: actions/setup-java@v4
