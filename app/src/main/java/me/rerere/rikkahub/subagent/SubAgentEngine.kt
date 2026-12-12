@@ -26,6 +26,16 @@ import kotlin.uuid.Uuid
 private const val TAG = "SubAgentEngine"
 
 /**
+ * Which sub-agent children a caller may dispatch.
+ *
+ * Depth 0 is interactive. A sub-agent created directly from it is depth 0 and may make
+ * exactly one foreground dispatch at depth 1. Depth-1 runs never dispatch.
+ * Cron/workflow/automation/skills runs remain blocked.
+ */
+internal fun subAgentDispatchAllowed(depth: Int?, sealed: Boolean): Boolean =
+    !sealed && (depth == null || depth == 0)
+
+/**
  * Turn a wait-for-completion outcome into a stop decision, stopping the still-running
  * generation via [stop] when the wait timed out. Returns true on timeout, false on
  * natural completion. The generation itself is NOT cancelled by withTimeoutOrNull — that
@@ -250,6 +260,13 @@ class SubAgentEngine(
     }
 
     /**
+     * Depth of the run owning [conversationId], or null for an interactive chat.
+     * Used by the tool layer before dispatch; engine uses the same registry lookup.
+     */
+    fun subAgentDepthOfConversation(conversationId: String): Int? =
+        registry.findByConversationId(conversationId)?.depth
+
+    /**
      * Dispatch a sub-agent. For foreground runs, blocks until terminal status; for
      * background, returns immediately with a PENDING-then-RUNNING run that the caller
      * can poll via subagent_get.
@@ -259,16 +276,30 @@ class SubAgentEngine(
         parentChatId: String?,
         request: SubAgentRequest,
     ): DispatchResult = withContext(Dispatchers.Default) {
-        // Recursion guard: if the caller is in a headless context already (cron job /
-        // workflow / another sub-agent), reject. v1 does not allow nested sub-agents.
-        if (parentChatId != null) {
-            val parentUuid = runCatching { Uuid.parse(parentChatId) }.getOrNull()
-            if (parentUuid != null && HeadlessConversations.isHeadless(parentUuid)) {
-                return@withContext DispatchResult.Reject(
-                    "no_recursion",
-                    "sub-agent dispatch is not allowed from inside another headless run"
-                )
-            }
+        // One bounded nesting level: an interactive chat may dispatch any profile, and a
+        // depth-0 sub-agent may dispatch exactly one depth-1 child. Existing headless
+        // flows remain sealed; depth-1 runs are terminal leaves.
+        val callerUuid = parentChatId?.let { runCatching { Uuid.parse(it) }.getOrNull() }
+        val callerRun = callerUuid?.let { registry.findByConversationId(it.toString()) }
+        val callerDepth = callerRun?.depth
+        val sealed = callerUuid != null && HeadlessConversations.shouldAutoApprove(callerUuid)
+        if (!subAgentDispatchAllowed(callerDepth, sealed)) {
+            return@withContext DispatchResult.Reject(
+                "no_recursion",
+                "sub-agent dispatch is only allowed from an interactive chat or a depth-0 sub-agent; cron/workflow/automation and depth-1 runs cannot dispatch"
+            )
+        }
+        if (callerDepth == 0 && callerRun != null && registry.activeCountForParentRun(callerRun.id) > 0) {
+            return@withContext DispatchResult.Reject(
+                "nested_child_already_active",
+                "this sub-agent already has an active child; nested dispatch is limited to one executor"
+            )
+        }
+        if (callerDepth == 0 && request.runInBackground) {
+            return@withContext DispatchResult.Reject(
+                "nested_background_not_allowed",
+                "a nested executor must run in the foreground so its result returns to the orchestrator"
+            )
         }
         val validation = SubAgentRequestValidator.validate(request)
         if (validation is SubAgentRequestValidator.Result.Reject) {
@@ -296,6 +327,8 @@ class SubAgentEngine(
         val initialRun = SubAgentRun(
             id = runId,
             parentChatId = parentChatId,
+            parentRunId = callerRun?.id,
+            depth = (callerDepth ?: -1) + 1,
             parentAssistantId = parentAssistantId,
             label = cleaned.label?.takeIf { it.isNotBlank() } ?: cleaned.task.take(60),
             task = cleaned.task,
@@ -317,18 +350,20 @@ class SubAgentEngine(
         val ledgerId = agentRunRepo.open(
             kind = AgentRunKind.SubAgent,
             domainId = runId,
-            parentRunId = parentChatId,
+            parentRunId = callerRun?.id ?: parentChatId,
             status = AgentRunStatus.queued,
             metadata = buildJsonObject {
                 put("label", initialRun.label)
                 put("parent_assistant_id", parentAssistantId)
+                put("depth", initialRun.depth)
+                put("parent_depth", callerDepth ?: -1)
                 put("run_in_background", cleaned.runInBackground)
             },
         )
         ledgerIds[runId] = ledgerId
 
         val executionJob = appScope.launch(Dispatchers.IO) {
-            executeRun(runId, parentAssistantId, parentChatId, cleaned)
+            executeRun(runId, parentAssistantId, parentChatId, cleaned, initialRun.depth)
         }
         registry.setJob(runId, executionJob)
 
@@ -362,6 +397,7 @@ class SubAgentEngine(
         parentAssistantId: String,
         parentChatId: String?,
         request: SubAgentRequest,
+        depth: Int = 0,
     ) {
         registry.update(runId) { it.copy(status = SubAgentStatus.RUNNING) }
         ledgerIds[runId]?.let { agentRunRepo.setStatus(it, AgentRunStatus.running) }
@@ -513,7 +549,7 @@ class SubAgentEngine(
      * — better to interrupt than to silently lose the completion.
      */
     private suspend fun notifyParentIfBackground(parentChatId: String?, run: SubAgentRun?) {
-        if (parentChatId == null || run == null || !run.runInBackground) return
+        if (parentChatId == null || run == null || !run.runInBackground || run.depth > 0) return
         val parentUuid = runCatching { Uuid.parse(parentChatId) }.getOrNull() ?: return
         if (HeadlessConversations.isHeadless(parentUuid)) return
 
