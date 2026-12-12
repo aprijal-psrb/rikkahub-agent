@@ -16,6 +16,8 @@ import kotlin.uuid.Uuid
 data class SubAgentRun(
     val id: String,
     val parentChatId: String?,         // the parent assistant chat that dispatched this — used for /stop cascade
+    val parentRunId: String? = null,   // run that dispatched this run; null for interactive depth-0 runs
+    val depth: Int = 0,                // 0 = interactive child, 1 = its single executor child
     val parentAssistantId: String,
     val label: String,
     val task: String,
@@ -46,6 +48,7 @@ enum class SubAgentStatus {
 }
 
 object SubAgentDefaults {
+    const val MAX_SUBAGENT_DEPTH = 1
     const val DEFAULT_TIMEOUT_SECONDS = 300
     const val MAX_TIMEOUT_SECONDS = 1800
     const val DEFAULT_MAX_TRIPS = 12
