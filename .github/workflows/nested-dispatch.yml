@@ -17,79 +17,11 @@ jobs:
         with:
           submodules: recursive
       - name: Overlay patched sources
-        run: |
-          set -euo pipefail
-          test -d patched/app || { echo 'missing patched/app'; exit 1; }
-          cd patched
-          find app -type f -name '*.kt' -print | while read -r f; do
-            echo "copy $f"
-            cp "$f" "../$f"
-          done
-          cd ..
-          git status --short
-      - name: Apply LocalTools sub-agent gate
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("app/src/main/java/me/rerere/rikkahub/data/ai/tools/LocalTools.kt")
-          src = p.read_text(encoding="utf-8")
-          old = """        if (options.contains(LocalToolOption.SubAgents)) {
-            // Pass the caller context so the recursion guard inside SubAgentEngine.dispatch
-            // can fire - the dispatch tool itself can't read its own coroutine context, but
-            // ChatService / cron / workflow / external-automation know who's calling at the
-            // moment they construct the tool list.
-            tools.add(
-                me.rerere.rikkahub.subagent.subagentDispatchTool(
-                    subAgentEngine,
-                    invocationContext,
-                    settingsStore.settingsFlow.value.subAgents,
-                )
-            )"""
-          new = """        if (options.contains(LocalToolOption.SubAgents)) {
-            // ChatService tells us the calling conversation; registry lookup tells us
-            // its sub-agent depth. Depth-1 runs do not receive dispatch at all.
-            val callerDepth = invocationContext.callerConversationId
-                ?.let { subAgentEngine.subAgentDepthOfConversation(it) }
-            if (callerDepth == null || callerDepth == 0) {
-                tools.add(
-                    me.rerere.rikkahub.subagent.subagentDispatchTool(
-                        subAgentEngine,
-                        invocationContext,
-                        settingsStore.settingsFlow.value.subAgents,
-                    )
-                )
-            }"""
-          n = src.count(old)
-          if n != 1:
-              import re
-              # Fallback: locate by anchor lines and replace the tool-registration block.
-              start = src.index("        if (options.contains(LocalToolOption.SubAgents)) {")
-              marker = "            tools.add(me.rerere.rikkahub.subagent.subagentListTool(subAgentRegistry))"
-              end = src.index(marker, start)
-              block = src[start:end]
-              assert "subagentDispatchTool" in block, "anchor block tidak memuat subagentDispatchTool"
-              patched = """        if (options.contains(LocalToolOption.SubAgents)) {
-            val callerDepth = invocationContext.callerConversationId
-                ?.let { subAgentEngine.subAgentDepthOfConversation(it) }
-            if (callerDepth == null || callerDepth == 0) {
-                tools.add(
-                    me.rerere.rikkahub.subagent.subagentDispatchTool(
-                        subAgentEngine,
-                        invocationContext,
-                        settingsStore.settingsFlow.value.subAgents,
-                    )
-                )
-            }
-"""
-              src = src[:start] + patched + src[end:]
-              p.write_text(src, encoding="utf-8")
-              print("LocalTools gate applied via anchor fallback")
-          else:
-              p.write_text(src.replace(old, new), encoding="utf-8")
-              print("LocalTools gate applied via exact match")
-          PY
-          grep -n "callerDepth" app/src/main/java/me/rerere/rikkahub/data/ai/tools/LocalTools.kt
+        run: bash scripts/overlay_patched_sources.sh
+      - name: Apply LocalTools gate
+        run: python3 scripts/apply_localtools_gate.py
+      - name: Show diff
+        run: git status --short && git diff --stat
       - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
@@ -97,19 +29,13 @@ jobs:
           java-version: '21'
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-      - name: Set up Bun and pnpm
+      - name: Set up Bun
         uses: oven-sh/setup-bun@v2
       - uses: pnpm/action-setup@v4
         with:
           version: latest
-      - name: Unit tests (subagent, debug)
-        run: |
-          ./gradlew :app:testDebugUnitTest \
-            --tests 'me.rerere.rikkahub.subagent.SubAgentNestedDepthTest' \
-            --tests 'me.rerere.rikkahub.subagent.SubAgentRegistryTest' \
-            --tests 'me.rerere.rikkahub.subagent.SubAgentToolsEncodeRunTest' \
-            --tests 'me.rerere.rikkahub.subagent.SubAgentProfileResolverTest' \
-            --console=plain
+      - name: Unit tests
+        run: bash scripts/run_nested_tests.sh
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug --console=plain
       - uses: actions/upload-artifact@v4
