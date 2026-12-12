@@ -1,0 +1,15 @@
+diff --git a/app/src/main/java/me/rerere/rikkahub/subagent/SubAgentTools.kt b/app/src/main/java/me/rerere/rikkahub/subagent/SubAgentTools.kt
+--- a/app/src/main/java/me/rerere/rikkahub/subagent/SubAgentTools.kt
++++ b/app/src/main/java/me/rerere/rikkahub/subagent/SubAgentTools.kt
+@@ -153,6 +153,13 @@
+                     "sub-agent dispatch is not allowed from inside a sealed headless run (cron / workflow / external automation). Depth-0 sub-agents may dispatch one foreground child; depth-1 runs cannot dispatch.",
+                 )
+             }
++            val depthQuery = callerContext.callerConversationId?.let { engine.subAgentDepthOfConversation(it) }
++            if (depthQuery != null && !subAgentDispatchAllowed(depthQuery, false)) {
++                return@Tool errEnv(
++                    "nested_dispatch_denied",
++                    "this depth-$depthQuery sub-agent cannot dispatch another sub-agent",
++                )
++            }
+             val params = args.jsonObject
